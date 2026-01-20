@@ -1,0 +1,26 @@
+{
+  "name": "superlocalmemory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first AI memory system - no cloud required",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YOUR_USERNAME/superlocalmemory"
+  },
+  "license": "MIT",
+  "packageManager": "pnpm@9.0.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "clean": "turbo run clean && rm -rf node_modules"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.4.0"
+  }
+}

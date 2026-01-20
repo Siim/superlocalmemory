@@ -1,0 +1,38 @@
+{
+  "name": "opencode-superlocalmemory",
+  "version": "0.1.0",
+  "description": "OpenCode plugin for superlocalmemory - local AI memory with no cloud dependencies",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@superlocalmemory/core": "workspace:*",
+    "@opencode-ai/plugin": "^1.0.0",
+    "@opencode-ai/sdk": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0",
+    "vitest": "^2.0.0"
+  },
+  "opencode": {
+    "type": "plugin",
+    "hooks": ["chat.message", "event"]
+  },
+  "keywords": ["opencode", "plugin", "memory", "local", "ai", "vector-search"],
+  "license": "MIT"
+}
