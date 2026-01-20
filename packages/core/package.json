@@ -1,7 +1,7 @@
 {
   "name": "@superlocalmemory/core",
   "version": "0.1.0",
-  "description": "Core memory engine for superlocalmemory - Orama + local embeddings",
+  "description": "Local AI memory - Orama vector DB + Transformers.js embeddings. No cloud, no API keys.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -12,6 +12,12 @@
     }
   },
   "files": ["dist"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Siim/superlocalmemory"
+  },
+  "keywords": ["memory", "ai", "local", "vector-search", "embeddings", "orama", "transformers"],
+  "author": "Siim",
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",

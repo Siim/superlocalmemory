@@ -12,6 +12,11 @@
     }
   },
   "files": ["dist"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Siim/superlocalmemory"
+  },
+  "author": "Siim",
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
@@ -20,7 +25,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@superlocalmemory/core": "workspace:*",
+    "@superlocalmemory/core": "^0.1.0",
     "@opencode-ai/plugin": "^1.0.0",
     "@opencode-ai/sdk": "^1.0.0"
   },

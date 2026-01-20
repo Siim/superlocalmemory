@@ -2,19 +2,48 @@
 
 Local AI memory - no cloud, no API keys. Your AI remembers across sessions, 100% locally.
 
+[![npm](https://img.shields.io/npm/v/@superlocalmemory/core)](https://www.npmjs.com/package/@superlocalmemory/core)
+[![npm](https://img.shields.io/npm/v/opencode-superlocalmemory)](https://www.npmjs.com/package/opencode-superlocalmemory)
+
 ## Installation
 
-### OpenCode
+### OpenCode Plugin
+
+```bash
+# npm
+npm install opencode-superlocalmemory
+
+# pnpm
+pnpm add opencode-superlocalmemory
+```
 
 Add to `~/.config/opencode/opencode.json`:
 
 ```json
 {
-  "plugin": ["/path/to/supermemory-local/packages/opencode-plugin"]
+  "plugin": ["opencode-superlocalmemory"]
 }
 ```
 
 Restart OpenCode. Done.
+
+### Core Library (for custom integrations)
+
+```bash
+# npm
+npm install @superlocalmemory/core
+
+# pnpm  
+pnpm add @superlocalmemory/core
+```
+
+```typescript
+import { createMemoryStore } from "@superlocalmemory/core";
+
+const store = await createMemoryStore();
+await store.add("User prefers dark mode", "user_tag", { type: "preference" });
+const results = await store.search("preferences", "user_tag");
+```
 
 ### MCP Server (Claude Desktop, Cursor)
 
