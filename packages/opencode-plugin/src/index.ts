@@ -1,6 +1,5 @@
 import type { Plugin, PluginInput } from "@opencode-ai/plugin";
 import { tool } from "@opencode-ai/plugin";
-import type { Part } from "@opencode-ai/sdk";
 
 import { createMemoryStore, type MemoryStore, type MemoryType, type MemoryScope } from "@superlocalmemory/core";
 import { formatContextForPrompt } from "./context.js";
@@ -8,6 +7,7 @@ import { getTags } from "./tags.js";
 import { CONFIG, isConfigured } from "./config.js";
 import { stripPrivateContent, isFullyPrivate } from "./privacy.js";
 import { createCompactionHook, type CompactionContext } from "./compaction.js";
+import { appendPromptText, extractPromptText, resolveSessionID, type PromptAppendOutput } from "./prompt.js";
 
 const CODE_BLOCK_PATTERN = /```[\s\S]*?```/g;
 const INLINE_CODE_PATTERN = /`[^`]+`/g;
@@ -72,34 +72,25 @@ export const SuperlocalmemoryPlugin: Plugin = async (ctx: PluginInput) => {
     : null;
 
   return {
-    "chat.message": async (input, output) => {
+    "tui.prompt.append": async (input: unknown, output: PromptAppendOutput) => {
       if (!isConfigured()) return;
 
-      const textParts = output.parts.filter(
-        (p): p is Part & { type: "text"; text: string } => p.type === "text"
-      );
+      const sessionID = resolveSessionID(input);
+      if (!sessionID) return;
 
-      if (textParts.length === 0) return;
-
-      const userMessage = textParts.map((p) => p.text).join("\n");
+      const userMessage = extractPromptText(input);
       if (!userMessage.trim()) return;
 
+      const promptAdditions: string[] = [];
+
       if (detectMemoryKeyword(userMessage)) {
-        const nudgePart: Part = {
-          id: `memory-nudge-${Date.now()}`,
-          sessionID: input.sessionID,
-          messageID: output.message.id,
-          type: "text",
-          text: MEMORY_NUDGE,
-          synthetic: true,
-        };
-        output.parts.push(nudgePart);
+        promptAdditions.push(MEMORY_NUDGE);
       }
 
-      const isFirstMessage = !injectedSessions.has(input.sessionID);
+      const isFirstMessage = !injectedSessions.has(sessionID);
 
       if (isFirstMessage) {
-        injectedSessions.add(input.sessionID);
+        injectedSessions.add(sessionID);
 
         const [profile, userMemories, projectMemories] = await Promise.all([
           memoryStore.getProfile(tags.user, userMessage),
@@ -114,16 +105,12 @@ export const SuperlocalmemoryPlugin: Plugin = async (ctx: PluginInput) => {
         );
 
         if (memoryContext) {
-          const contextPart: Part = {
-            id: `memory-context-${Date.now()}`,
-            sessionID: input.sessionID,
-            messageID: output.message.id,
-            type: "text",
-            text: memoryContext,
-            synthetic: true,
-          };
-          output.parts.unshift(contextPart);
+          promptAdditions.push(memoryContext);
         }
+      }
+
+      if (promptAdditions.length > 0) {
+        appendPromptText(output, promptAdditions.join("\n\n"));
       }
     },
 
@@ -266,6 +253,12 @@ export const SuperlocalmemoryPlugin: Plugin = async (ctx: PluginInput) => {
     event: async (input: { event: { type: string; properties?: unknown } }) => {
       if (compactionHook) {
         await compactionHook.event(input);
+      }
+    },
+
+    "experimental.session.compacting": async (input, output: { context?: string[]; prompt?: string }) => {
+      if (compactionHook) {
+        await compactionHook.compacting(input, output);
       }
     },
   };

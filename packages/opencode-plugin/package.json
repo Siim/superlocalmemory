@@ -39,7 +39,8 @@
   "opencode": {
     "type": "plugin",
     "hooks": [
-      "chat.message",
+      "tui.prompt.append",
+      "experimental.session.compacting",
       "event"
     ]
   },
