@@ -1,28 +1,30 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
 import type { MemoryStore } from "@superlocalmemory/core";
 import { CONFIG } from "./config.js";
+import { generatePartId } from "./ids.js";
 import { log } from "./logger.js";
-
-const MESSAGE_STORAGE = join(homedir(), ".opencode", "messages");
-const PART_STORAGE = join(homedir(), ".opencode", "parts");
 
 const DEFAULT_THRESHOLD = 0.80;
 const MIN_TOKENS_FOR_COMPACTION = 50_000;
 const COMPACTION_COOLDOWN_MS = 30_000;
 const DEFAULT_CONTEXT_LIMIT = 200_000;
 
+interface StoredModel {
+  providerID: string;
+  modelID: string;
+}
+
 interface CompactionState {
   lastCompactionTime: Map<string, number>;
   compactionInProgress: Set<string>;
   summarizedSessions: Set<string>;
+  pendingContexts: Map<string, string>;
+  lastModels: Map<string, StoredModel>;
 }
 
 interface TokenInfo {
-  input: number;
-  output: number;
-  cache: { read: number; write: number };
+  input?: number;
+  output?: number;
+  cache?: { read?: number; write?: number };
 }
 
 interface MessageInfo {
@@ -36,18 +38,14 @@ interface MessageInfo {
   finish?: boolean;
 }
 
-interface StoredMessage {
-  agent?: string;
-  model?: { providerID?: string; modelID?: string };
+interface CompactionHookInput {
+  sessionID?: string;
+  path?: { id?: string };
 }
 
-interface SummarizeContext {
-  sessionID: string;
-  providerID: string;
-  modelID: string;
-  usageRatio: number;
-  directory: string;
-  agent?: string;
+interface CompactionHookOutput {
+  context?: string[];
+  prompt?: string;
 }
 
 export interface CompactionOptions {
@@ -56,13 +54,13 @@ export interface CompactionOptions {
 }
 
 function createCompactionPrompt(projectMemories: string[]): string {
-  const memoriesSection = projectMemories.length > 0 
+  const memoriesSection = projectMemories.length > 0
     ? `
 ## Project Knowledge (from superlocalmemory)
 The following project-specific knowledge should be preserved and referenced in the summary:
-${projectMemories.map(m => `- ${m}`).join('\n')}
+${projectMemories.map((memory) => `- ${memory}`).join("\n")}
 `
-    : '';
+    : "";
 
   return `[COMPACTION CONTEXT INJECTION]
 
@@ -97,136 +95,16 @@ This context is critical for maintaining continuity after compaction.
 `;
 }
 
-function getMessageDir(sessionID: string): string | null {
-  if (!existsSync(MESSAGE_STORAGE)) return null;
-
-  const directPath = join(MESSAGE_STORAGE, sessionID);
-  if (existsSync(directPath)) return directPath;
-
-  for (const dir of readdirSync(MESSAGE_STORAGE)) {
-    const sessionPath = join(MESSAGE_STORAGE, dir, sessionID);
-    if (existsSync(sessionPath)) return sessionPath;
+function resolveContextLimit(limit: number | undefined): number {
+  if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
+    return limit;
   }
 
-  return null;
+  return DEFAULT_CONTEXT_LIMIT;
 }
 
-function getOrCreateMessageDir(sessionID: string): string {
-  if (!existsSync(MESSAGE_STORAGE)) {
-    mkdirSync(MESSAGE_STORAGE, { recursive: true });
-  }
-
-  const directPath = join(MESSAGE_STORAGE, sessionID);
-  if (existsSync(directPath)) return directPath;
-
-  for (const dir of readdirSync(MESSAGE_STORAGE)) {
-    const sessionPath = join(MESSAGE_STORAGE, dir, sessionID);
-    if (existsSync(sessionPath)) return sessionPath;
-  }
-
-  mkdirSync(directPath, { recursive: true });
-  return directPath;
-}
-
-function findNearestMessageWithFields(messageDir: string): StoredMessage | null {
-  try {
-    const files = readdirSync(messageDir)
-      .filter((f) => f.endsWith(".json"))
-      .sort()
-      .reverse();
-
-    for (const file of files) {
-      try {
-        const content = readFileSync(join(messageDir, file), "utf-8");
-        const msg = JSON.parse(content) as StoredMessage;
-        if (msg.agent && msg.model?.providerID && msg.model?.modelID) {
-          return msg;
-        }
-      } catch {
-        continue;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function generateMessageId(): string {
-  const timestamp = Date.now().toString(16);
-  const random = Math.random().toString(36).substring(2, 14);
-  return `msg_${timestamp}${random}`;
-}
-
-function generatePartId(): string {
-  const timestamp = Date.now().toString(16);
-  const random = Math.random().toString(36).substring(2, 10);
-  return `prt_${timestamp}${random}`;
-}
-
-function injectHookMessage(
-  sessionID: string,
-  hookContent: string,
-  originalMessage: {
-    agent?: string;
-    model?: { providerID?: string; modelID?: string };
-    path?: { cwd?: string; root?: string };
-  }
-): boolean {
-  if (!hookContent || hookContent.trim().length === 0) {
-    return false;
-  }
-
-  const messageDir = getOrCreateMessageDir(sessionID);
-  const fallback = findNearestMessageWithFields(messageDir);
-
-  const now = Date.now();
-  const messageID = generateMessageId();
-  const partID = generatePartId();
-
-  const resolvedAgent = originalMessage.agent ?? fallback?.agent ?? "general";
-  const resolvedModel =
-    originalMessage.model?.providerID && originalMessage.model?.modelID
-      ? { providerID: originalMessage.model.providerID, modelID: originalMessage.model.modelID }
-      : fallback?.model?.providerID && fallback?.model?.modelID
-        ? { providerID: fallback.model.providerID, modelID: fallback.model.modelID }
-        : undefined;
-
-  const messageMeta = {
-    id: messageID,
-    sessionID,
-    role: "user",
-    time: { created: now },
-    agent: resolvedAgent,
-    model: resolvedModel,
-    path: originalMessage.path?.cwd
-      ? { cwd: originalMessage.path.cwd, root: originalMessage.path.root ?? "/" }
-      : undefined,
-  };
-
-  const textPart = {
-    id: partID,
-    type: "text",
-    text: hookContent,
-    synthetic: true,
-    time: { start: now, end: now },
-    messageID,
-    sessionID,
-  };
-
-  try {
-    writeFileSync(join(messageDir, `${messageID}.json`), JSON.stringify(messageMeta, null, 2));
-
-    const partDir = join(PART_STORAGE, messageID);
-    if (!existsSync(partDir)) {
-      mkdirSync(partDir, { recursive: true });
-    }
-    writeFileSync(join(partDir, `${partID}.json`), JSON.stringify(textPart, null, 2));
-
-    return true;
-  } catch {
-    return false;
-  }
+function resolveSessionID(input: CompactionHookInput): string | undefined {
+  return input.sessionID ?? input.path?.id;
 }
 
 export interface CompactionContext {
@@ -234,8 +112,8 @@ export interface CompactionContext {
   client: {
     session: {
       summarize: (params: { path: { id: string }; body: { providerID: string; modelID: string }; query: { directory: string } }) => Promise<unknown>;
-      messages: (params: { path: { id: string }; query: { directory: string } }) => Promise<{ data?: Array<{ info: MessageInfo }> }>;
-      promptAsync: (params: { path: { id: string }; body: { agent?: string; parts: Array<{ type: string; text: string }> }; query: { directory: string } }) => Promise<unknown>;
+      messages: (params: { path: { id: string }; query: { directory: string } }) => Promise<{ data?: Array<{ info: MessageInfo; parts?: Array<{ type: string; text?: string }> }> }>;
+      promptAsync: (params: { path: { id: string }; body: { agent?: string; parts: Array<{ id: string; type: string; text: string }> }; query: { directory: string } }) => Promise<unknown>;
     };
     tui: {
       showToast: (params: { body: { title: string; message: string; variant: string; duration: number } }) => Promise<unknown>;
@@ -253,29 +131,30 @@ export function createCompactionHook(
     lastCompactionTime: new Map(),
     compactionInProgress: new Set(),
     summarizedSessions: new Set(),
+    pendingContexts: new Map(),
+    lastModels: new Map(),
   };
 
   const threshold = options?.threshold ?? DEFAULT_THRESHOLD;
   const getModelLimit = options?.getModelLimit;
 
+  function rememberModel(sessionID: string, providerID?: string, modelID?: string): void {
+    if (!providerID || !modelID) return;
+    state.lastModels.set(sessionID, { providerID, modelID });
+  }
+
   async function fetchProjectMemoriesForCompaction(): Promise<string[]> {
     try {
       const memories = await store.list(tags.project, CONFIG.maxProjectMemories);
-      return memories.map((m) => m.content).filter(Boolean);
+      return memories.map((memory) => memory.content).filter(Boolean);
     } catch {
       return [];
     }
   }
 
-  async function injectCompactionContext(summarizeCtx: SummarizeContext): Promise<void> {
+  async function prepareCompactionContext(sessionID: string): Promise<void> {
     const projectMemories = await fetchProjectMemoriesForCompaction();
-    const prompt = createCompactionPrompt(projectMemories);
-
-    injectHookMessage(summarizeCtx.sessionID, prompt, {
-      agent: summarizeCtx.agent,
-      model: { providerID: summarizeCtx.providerID, modelID: summarizeCtx.modelID },
-      path: { cwd: summarizeCtx.directory },
-    });
+    state.pendingContexts.set(sessionID, createCompactionPrompt(projectMemories));
   }
 
   async function saveSummaryAsMemory(sessionID: string, summaryContent: string): Promise<void> {
@@ -284,11 +163,7 @@ export function createCompactionHook(
     }
 
     try {
-      await store.add(
-        `[Session Summary]\n${summaryContent}`,
-        tags.project,
-        { type: "conversation" }
-      );
+      await store.add(`[Session Summary]\n${summaryContent}`, tags.project, { type: "conversation" });
       log("compaction: summary saved as memory", { sessionID });
     } catch (err) {
       log("compaction: failed to save summary", { sessionID, error: String(err) });
@@ -300,34 +175,26 @@ export function createCompactionHook(
 
     const lastCompaction = state.lastCompactionTime.get(sessionID) ?? 0;
     if (Date.now() - lastCompaction < COMPACTION_COOLDOWN_MS) return;
-
     if (lastAssistant.summary === true) return;
+
+    rememberModel(sessionID, lastAssistant.providerID, lastAssistant.modelID);
 
     const tokens = lastAssistant.tokens;
     if (!tokens) return;
 
-    let modelID = lastAssistant.modelID ?? "";
-    let providerID = lastAssistant.providerID ?? "";
-    let agent: string | undefined;
+    const knownModel = state.lastModels.get(sessionID);
+    const providerID = lastAssistant.providerID ?? knownModel?.providerID ?? "";
+    const modelID = lastAssistant.modelID ?? knownModel?.modelID ?? "";
 
-    const messageDir = getMessageDir(sessionID);
-    const storedMessage = messageDir ? findNearestMessageWithFields(messageDir) : null;
-    
-    if (!providerID || !modelID) {
-      if (storedMessage?.model?.providerID) providerID = storedMessage.model.providerID;
-      if (storedMessage?.model?.modelID) modelID = storedMessage.model.modelID;
-    }
-    agent = storedMessage?.agent;
+    const contextLimit = resolveContextLimit(
+      providerID && modelID ? getModelLimit?.(providerID, modelID) : undefined
+    );
 
-    const configLimit = getModelLimit?.(providerID, modelID);
-    const contextLimit = configLimit ?? DEFAULT_CONTEXT_LIMIT;
-    const totalUsed = tokens.input + tokens.cache.read + tokens.output;
-
+    const totalUsed = (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.output ?? 0);
     if (totalUsed < MIN_TOKENS_FOR_COMPACTION) return;
 
     const usageRatio = totalUsed / contextLimit;
-
-    if (usageRatio < threshold) return;
+    if (!Number.isFinite(usageRatio) || usageRatio < threshold) return;
 
     state.compactionInProgress.add(sessionID);
     state.lastCompactionTime.set(sessionID, Date.now());
@@ -347,15 +214,7 @@ export function createCompactionHook(
     }).catch(() => {});
 
     try {
-      await injectCompactionContext({
-        sessionID,
-        providerID,
-        modelID,
-        usageRatio,
-        directory: ctx.directory,
-        agent,
-      });
-
+      await prepareCompactionContext(sessionID);
       state.summarizedSessions.add(sessionID);
 
       await ctx.client.session.summarize({
@@ -377,14 +236,10 @@ export function createCompactionHook(
 
       setTimeout(async () => {
         try {
-          const messageDir = getMessageDir(sessionID);
-          const storedMessage = messageDir ? findNearestMessageWithFields(messageDir) : null;
-
           await ctx.client.session.promptAsync({
             path: { id: sessionID },
             body: {
-              agent: storedMessage?.agent,
-              parts: [{ type: "text", text: "Continue" }],
+              parts: [{ id: generatePartId("compaction-continue"), type: "text", text: "Continue" }],
             },
             query: { directory: ctx.directory },
           });
@@ -394,8 +249,10 @@ export function createCompactionHook(
         }
       }, 500);
     } catch (err) {
-      log("compaction: compaction failed", { sessionID, error: String(err) });
+      state.pendingContexts.delete(sessionID);
+      state.summarizedSessions.delete(sessionID);
       state.compactionInProgress.delete(sessionID);
+      log("compaction: compaction failed", { sessionID, error: String(err) });
     }
   }
 
@@ -403,6 +260,7 @@ export function createCompactionHook(
     if (!state.summarizedSessions.has(sessionID)) return;
 
     state.summarizedSessions.delete(sessionID);
+    state.pendingContexts.delete(sessionID);
 
     try {
       const resp = await ctx.client.session.messages({
@@ -411,24 +269,44 @@ export function createCompactionHook(
       });
 
       const messages = (resp.data ?? resp) as Array<{ info: MessageInfo; parts?: Array<{ type: string; text?: string }> }>;
-      
-      const summaryMessage = messages.find(m => 
-        m.info.role === "assistant" && 
-        m.info.summary === true
+
+      const summaryMessage = messages.find(
+        (message) => message.info.role === "assistant" && message.info.summary === true
       );
 
-      if (summaryMessage?.parts) {
-        const textParts = summaryMessage.parts.filter(p => p.type === "text" && p.text);
-        const summaryContent = textParts.map(p => p.text).join("\n");
-        
-        if (summaryContent) {
-          await saveSummaryAsMemory(sessionID, summaryContent);
-        }
+      if (!summaryMessage?.parts) return;
+
+      const summaryContent = summaryMessage.parts
+        .filter((part) => part.type === "text" && part.text)
+        .map((part) => part.text)
+        .join("\n");
+
+      if (summaryContent) {
+        await saveSummaryAsMemory(sessionID, summaryContent);
       }
-    } catch {}
+    } catch {
+      return;
+    }
   }
 
   return {
+    async compacting(input: CompactionHookInput, output: CompactionHookOutput) {
+      const sessionID = resolveSessionID(input);
+      if (!sessionID) return;
+
+      const prompt = state.pendingContexts.get(sessionID);
+      if (!prompt) return;
+
+      if (typeof output.prompt === "string" && output.prompt.trim()) {
+        output.prompt = `${output.prompt}\n\n${prompt}`;
+      } else {
+        output.context ??= [];
+        output.context.push(prompt);
+      }
+
+      state.pendingContexts.delete(sessionID);
+    },
+
     async event({ event }: { event: { type: string; properties?: unknown } }) {
       const props = event.properties as Record<string, unknown> | undefined;
 
@@ -438,25 +316,26 @@ export function createCompactionHook(
           state.lastCompactionTime.delete(sessionInfo.id);
           state.compactionInProgress.delete(sessionInfo.id);
           state.summarizedSessions.delete(sessionInfo.id);
+          state.pendingContexts.delete(sessionInfo.id);
+          state.lastModels.delete(sessionInfo.id);
         }
         return;
       }
 
       if (event.type === "message.updated") {
         const info = props?.info as MessageInfo | undefined;
-        if (!info) return;
+        if (!info?.sessionID) return;
 
-        const sessionID = info.sessionID;
-        if (!sessionID) return;
+        rememberModel(info.sessionID, info.providerID, info.modelID);
 
         if (info.role === "assistant" && info.summary === true && info.finish) {
-          await handleSummaryMessage(sessionID);
+          await handleSummaryMessage(info.sessionID);
           return;
         }
 
         if (info.role !== "assistant" || !info.finish) return;
 
-        await checkAndTriggerCompaction(sessionID, info);
+        await checkAndTriggerCompaction(info.sessionID, info);
         return;
       }
 
@@ -472,24 +351,17 @@ export function createCompactionHook(
 
           const messages = (resp.data ?? resp) as Array<{ info: MessageInfo }>;
           const assistants = messages
-            .filter((m) => m.info.role === "assistant")
-            .map((m) => m.info);
+            .filter((message) => message.info.role === "assistant")
+            .map((message) => message.info);
 
           if (assistants.length === 0) return;
 
           const lastAssistant = assistants[assistants.length - 1]!;
-
-          if (!lastAssistant.providerID || !lastAssistant.modelID) {
-            const messageDir = getMessageDir(sessionID);
-            const storedMessage = messageDir ? findNearestMessageWithFields(messageDir) : null;
-            if (storedMessage?.model?.providerID && storedMessage?.model?.modelID) {
-              lastAssistant.providerID = storedMessage.model.providerID;
-              lastAssistant.modelID = storedMessage.model.modelID;
-            }
-          }
-
+          rememberModel(sessionID, lastAssistant.providerID, lastAssistant.modelID);
           await checkAndTriggerCompaction(sessionID, lastAssistant);
-        } catch {}
+        } catch {
+          return;
+        }
       }
     },
   };

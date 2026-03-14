@@ -334,5 +334,52 @@ describe("Compaction Hook", () => {
 
       expect(mockCtx.client.session.summarize).not.toHaveBeenCalled();
     });
+
+    it("should send auto-continue with prt-prefixed part ids", async () => {
+      vi.useFakeTimers();
+
+      try {
+        const getModelLimit = vi.fn().mockReturnValue(200000);
+        const hook = createCompactionHook(mockCtx, tags, mockStore, {
+          threshold: 0.8,
+          getModelLimit,
+        });
+
+        await hook.event({
+          event: {
+            type: "message.updated",
+            properties: {
+              info: {
+                id: "msg_1",
+                role: "assistant",
+                sessionID: "session_123",
+                finish: true,
+                tokens: { input: 170000, output: 5000, cache: { read: 0, write: 0 } },
+                providerID: "anthropic",
+                modelID: "claude-opus-4-5",
+              },
+            },
+          },
+        });
+
+        await vi.advanceTimersByTimeAsync(500);
+
+        expect(mockCtx.client.session.promptAsync).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body: expect.objectContaining({
+              parts: [
+                expect.objectContaining({
+                  id: expect.stringMatching(/^prt_/),
+                  type: "text",
+                  text: "Continue",
+                }),
+              ],
+            }),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
