@@ -1,6 +1,6 @@
 {
   "name": "opencode-superlocalmemory",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OpenCode plugin for superlocalmemory - local AI memory with no cloud dependencies",
   "type": "module",
   "main": "dist/index.js",
